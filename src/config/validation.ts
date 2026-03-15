@@ -24,7 +24,8 @@ import { findLegacyConfigIssues } from "./legacy.js";
 import type { OpenClawConfig, ConfigValidationIssue } from "./types.js";
 import { OpenClawSchema } from "./zod-schema.js";
 
-const LEGACY_REMOVED_PLUGIN_IDS = new Set(["google-antigravity-auth"]);
+// Keep a sentinel removed ID so stale user configs still downgrade to warnings in validation.
+const LEGACY_REMOVED_PLUGIN_IDS = new Set(["some-removed-plugin"]);
 
 type UnknownIssueRecord = Record<string, unknown>;
 type AllowedValuesCollection = {
