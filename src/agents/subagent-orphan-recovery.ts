@@ -46,11 +46,11 @@ function buildResumeMessage(task: string): string {
 async function resumeOrphanedSession(params: {
   sessionKey: string;
   task: string;
-}): Promise<boolean> {
+}): Promise<{ ok: true; runId: string } | { ok: false }> {
   const resumeMessage = buildResumeMessage(params.task);
 
   try {
-    await callGateway<{ runId: string }>({
+    const resumed = await callGateway<{ runId?: string }>({
       method: "agent",
       params: {
         message: resumeMessage,
@@ -61,11 +61,16 @@ async function resumeOrphanedSession(params: {
       },
       timeoutMs: 10_000,
     });
-    log.info(`resumed orphaned session: ${params.sessionKey}`);
-    return true;
+    const runId = typeof resumed?.runId === "string" ? resumed.runId.trim() : "";
+    if (!runId) {
+      log.warn(`resume returned no runId for orphaned session: ${params.sessionKey}`);
+      return { ok: false };
+    }
+    log.info(`resumed orphaned session: ${params.sessionKey} (newRun=${runId})`);
+    return { ok: true, runId };
   } catch (err) {
     log.warn(`failed to resume orphaned session ${params.sessionKey}: ${String(err)}`);
-    return false;
+    return { ok: false };
   }
 }
 
@@ -82,6 +87,11 @@ async function resumeOrphanedSession(params: {
  */
 export async function recoverOrphanedSubagentSessions(params: {
   getActiveRuns: () => Map<string, SubagentRunRecord>;
+  onRecoveredRun?: (args: {
+    previousRunId: string;
+    nextRunId: string;
+    entry: SubagentRunRecord;
+  }) => void;
 }): Promise<{ recovered: number; failed: number; skipped: number }> {
   const result = { recovered: 0, failed: 0, skipped: 0 };
 
@@ -138,16 +148,28 @@ export async function recoverOrphanedSubagentSessions(params: {
           task: runRecord.task,
         });
 
-        if (resumed) {
+        if (resumed.ok) {
+          params.onRecoveredRun?.({
+            previousRunId: runId,
+            nextRunId: resumed.runId,
+            entry: runRecord,
+          });
+
           // Only clear the aborted flag after confirmed successful resume.
+          const updatedAt = Date.now();
           await updateSessionStore(storePath, (currentStore) => {
             const current = currentStore[childSessionKey];
             if (current) {
               current.abortedLastRun = false;
-              current.updatedAt = Date.now();
+              current.updatedAt = updatedAt;
               currentStore[childSessionKey] = current;
             }
           });
+          const cached = storeCache.get(storePath)?.[childSessionKey];
+          if (cached) {
+            cached.abortedLastRun = false;
+            cached.updatedAt = updatedAt;
+          }
           result.recovered++;
         } else {
           // Flag stays as abortedLastRun=true so next restart can retry

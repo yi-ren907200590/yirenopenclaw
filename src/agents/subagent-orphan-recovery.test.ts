@@ -58,11 +58,13 @@ describe("subagent-orphan-recovery", () => {
 
     const activeRuns = new Map<string, SubagentRunRecord>();
     activeRuns.set("run-1", createTestRunRecord());
+    const onRecoveredRun = vi.fn();
 
     const { recoverOrphanedSubagentSessions } = await import("./subagent-orphan-recovery.js");
 
     const result = await recoverOrphanedSubagentSessions({
       getActiveRuns: () => activeRuns,
+      onRecoveredRun,
     });
 
     expect(result.recovered).toBe(1);
@@ -78,6 +80,11 @@ describe("subagent-orphan-recovery", () => {
     expect(params.sessionKey).toBe("agent:main:subagent:test-session-1");
     expect(params.message).toContain("gateway reload");
     expect(params.message).toContain("Test task: implement feature X");
+    expect(onRecoveredRun).toHaveBeenCalledWith({
+      previousRunId: "run-1",
+      nextRunId: "test-run-id",
+      entry: activeRuns.get("run-1"),
+    });
   });
 
   it("skips sessions that are not aborted", async () => {
@@ -199,6 +206,7 @@ describe("subagent-orphan-recovery", () => {
     });
 
     vi.mocked(gateway.callGateway).mockRejectedValue(new Error("gateway unavailable"));
+    const onRecoveredRun = vi.fn();
 
     const activeRuns = new Map<string, SubagentRunRecord>();
     activeRuns.set("run-1", createTestRunRecord());
@@ -207,6 +215,7 @@ describe("subagent-orphan-recovery", () => {
 
     const result = await recoverOrphanedSubagentSessions({
       getActiveRuns: () => activeRuns,
+      onRecoveredRun,
     });
 
     expect(result.recovered).toBe(0);
@@ -215,6 +224,29 @@ describe("subagent-orphan-recovery", () => {
     // abortedLastRun flag should NOT be cleared on failure,
     // so the next restart can retry the recovery
     expect(sessions.updateSessionStore).not.toHaveBeenCalled();
+    expect(onRecoveredRun).not.toHaveBeenCalled();
+  });
+
+  it("treats missing resumed runId as failure", async () => {
+    const sessions = await import("../config/sessions.js");
+    const gateway = await import("../gateway/call.js");
+
+    vi.mocked(sessions.loadSessionStore).mockReturnValue({
+      "agent:main:subagent:test-session-1": {
+        sessionId: "session-abc",
+        updatedAt: Date.now(),
+        abortedLastRun: true,
+      },
+    });
+    vi.mocked(gateway.callGateway).mockResolvedValue({} as never);
+
+    const { recoverOrphanedSubagentSessions } = await import("./subagent-orphan-recovery.js");
+    const result = await recoverOrphanedSubagentSessions({
+      getActiveRuns: () => new Map([["run-1", createTestRunRecord()]]),
+    });
+
+    expect(result.recovered).toBe(0);
+    expect(result.failed).toBe(1);
   });
 
   it("returns empty results when no active runs exist", async () => {

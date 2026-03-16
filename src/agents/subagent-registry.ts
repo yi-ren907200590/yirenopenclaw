@@ -691,7 +691,16 @@ function restoreSubagentRunsOnce() {
     // startup memory footprint. (#47711)
     void import("./subagent-orphan-recovery.js").then(
       ({ scheduleOrphanRecovery }) => {
-        scheduleOrphanRecovery({ getActiveRuns: () => subagentRuns });
+        scheduleOrphanRecovery({
+          getActiveRuns: () => subagentRuns,
+          onRecoveredRun: ({ previousRunId, nextRunId }) => {
+            replaceSubagentRunAfterSteer({
+              previousRunId,
+              nextRunId,
+              preserveFrozenResultFallback: true,
+            });
+          },
+        });
       },
       () => {
         // Ignore import failures — orphan recovery is best-effort.

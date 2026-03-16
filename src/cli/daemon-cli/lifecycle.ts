@@ -108,13 +108,7 @@ async function restartGatewayWithoutServiceManager(port: number) {
   // Fall back to direct SIGUSR1 if the RPC is unavailable (older gateway).
   // See: https://github.com/openclaw/openclaw/issues/47711
   try {
-    const url = `ws://127.0.0.1:${port}`;
-    const token = process.env.OPENCLAW_GATEWAY_TOKEN?.trim() || undefined;
-    const password = process.env.OPENCLAW_GATEWAY_PASSWORD?.trim() || undefined;
     const result = await callGateway<{ ok: boolean; coalesced: boolean; delayMs: number }>({
-      url,
-      token,
-      password,
       method: "gateway.restart",
       params: { reason: "openclaw gateway restart CLI" },
       timeoutMs: 5_000,

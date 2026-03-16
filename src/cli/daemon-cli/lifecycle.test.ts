@@ -45,6 +45,8 @@ const probeGateway = vi.fn<
     configSnapshot: unknown;
   }>
 >();
+const callGateway =
+  vi.fn<(opts: { method: string; params?: unknown; timeoutMs?: number }) => Promise<unknown>>();
 const isRestartEnabled = vi.fn<(config?: { commands?: unknown }) => boolean>(() => true);
 const loadConfig = vi.fn(() => ({}));
 
@@ -68,6 +70,11 @@ vi.mock("../../gateway/probe.js", () => ({
     auth?: { token?: string; password?: string };
     timeoutMs: number;
   }) => probeGateway(opts),
+}));
+
+vi.mock("../../gateway/call.js", () => ({
+  callGateway: (opts: { method: string; params?: unknown; timeoutMs?: number }) =>
+    callGateway(opts),
 }));
 
 vi.mock("../../config/commands.js", () => ({
@@ -141,6 +148,7 @@ describe("runDaemonRestart health checks", () => {
     signalVerifiedGatewayPidSync.mockReset();
     formatGatewayPidList.mockReset();
     probeGateway.mockReset();
+    callGateway.mockReset();
     isRestartEnabled.mockReset();
     loadConfig.mockReset();
 
@@ -173,6 +181,7 @@ describe("runDaemonRestart health checks", () => {
       ok: true,
       configSnapshot: { commands: { restart: true } },
     });
+    callGateway.mockResolvedValue({ ok: true, coalesced: false, delayMs: 0 });
     isRestartEnabled.mockReturnValue(true);
     signalVerifiedGatewayPidSync.mockImplementation(() => {});
     formatGatewayPidList.mockImplementation((pids) => pids.join(", "));
@@ -255,19 +264,34 @@ describe("runDaemonRestart health checks", () => {
     expect(signalVerifiedGatewayPidSync).toHaveBeenCalledWith(4300, "SIGTERM");
   });
 
-  it("signals a single unmanaged gateway process on restart", async () => {
+  it("requests graceful unmanaged restart over gateway RPC", async () => {
     findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
     mockUnmanagedRestart({ runPostRestartCheck: true });
 
     await runDaemonRestart({ json: true });
 
     expect(findVerifiedGatewayListenerPidsOnPortSync).toHaveBeenCalledWith(18789);
-    expect(signalVerifiedGatewayPidSync).toHaveBeenCalledWith(4200, "SIGUSR1");
+    expect(callGateway).toHaveBeenCalledWith({
+      method: "gateway.restart",
+      params: { reason: "openclaw gateway restart CLI" },
+      timeoutMs: 5000,
+    });
+    expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
     expect(probeGateway).toHaveBeenCalledTimes(1);
     expect(waitForGatewayHealthyListener).toHaveBeenCalledTimes(1);
     expect(waitForGatewayHealthyRestart).not.toHaveBeenCalled();
     expect(terminateStaleGatewayPids).not.toHaveBeenCalled();
     expect(service.restart).not.toHaveBeenCalled();
+  });
+
+  it("falls back to direct SIGUSR1 when gateway.restart RPC is unavailable", async () => {
+    findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
+    callGateway.mockRejectedValue(new Error("unknown method gateway.restart"));
+    mockUnmanagedRestart({ runPostRestartCheck: true });
+
+    await runDaemonRestart({ json: true });
+
+    expect(signalVerifiedGatewayPidSync).toHaveBeenCalledWith(4200, "SIGUSR1");
   });
 
   it("fails unmanaged restart when multiple gateway listeners are present", async () => {
