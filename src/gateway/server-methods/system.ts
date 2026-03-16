@@ -5,6 +5,7 @@ import {
 } from "../../infra/device-identity.js";
 import { getLastHeartbeatEvent } from "../../infra/heartbeat-events.js";
 import { setHeartbeatsEnabled } from "../../infra/heartbeat-runner.js";
+import { scheduleGatewaySigusr1Restart } from "../../infra/restart.js";
 import { enqueueSystemEvent, isSystemEventContextChanged } from "../../infra/system-events.js";
 import { listSystemPresence, updateSystemPresence } from "../../infra/system-presence.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
@@ -145,5 +146,37 @@ export const systemHandlers: GatewayRequestHandlers = {
       getHealthVersion: context.getHealthVersion,
     });
     respond(true, { ok: true }, undefined);
+  },
+
+  /**
+   * Request a graceful gateway restart via the deferral path.
+   * This goes through the same deferral logic as config-watcher restarts,
+   * checking for active embedded runs before sending SIGUSR1.
+   *
+   * Used by `openclaw gateway restart` CLI to avoid aborting in-flight subagent work.
+   *
+   * @see https://github.com/openclaw/openclaw/issues/47711
+   */
+  "gateway.restart": ({ params, respond }) => {
+    const reason =
+      typeof params.reason === "string" && params.reason.trim()
+        ? params.reason.trim().slice(0, 200)
+        : "gateway.restart RPC";
+    const delayMs =
+      typeof params.delayMs === "number" && Number.isFinite(params.delayMs)
+        ? Math.max(0, Math.floor(params.delayMs))
+        : 2000;
+
+    const result = scheduleGatewaySigusr1Restart({
+      delayMs,
+      reason,
+    });
+
+    respond(true, {
+      ok: result.ok,
+      coalesced: result.coalesced,
+      delayMs: result.delayMs,
+      reason,
+    });
   },
 };

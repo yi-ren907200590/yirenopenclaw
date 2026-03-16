@@ -1,6 +1,7 @@
 import { isRestartEnabled } from "../../config/commands.js";
 import { readBestEffortConfig, resolveGatewayPort } from "../../config/config.js";
 import { resolveGatewayService } from "../../daemon/service.js";
+import { callGateway } from "../../gateway/call.js";
 import { probeGateway } from "../../gateway/probe.js";
 import {
   findVerifiedGatewayListenerPidsOnPortSync,
@@ -100,11 +101,31 @@ async function restartGatewayWithoutServiceManager(port: number) {
       `multiple gateway processes are listening on port ${port}: ${formatGatewayPidList(pids)}; use "openclaw gateway status --deep" before retrying restart`,
     );
   }
-  signalVerifiedGatewayPidSync(pids[0], "SIGUSR1");
-  return {
-    result: "restarted" as const,
-    message: `Gateway restart signal sent to unmanaged process on port ${port}: ${pids[0]}.`,
-  };
+
+  // Prefer the gateway.restart RPC which goes through the deferral path,
+  // waiting for active embedded runs (subagent LLM calls) to complete
+  // before sending SIGUSR1. This prevents aborting in-flight work.
+  // Fall back to direct SIGUSR1 if the RPC is unavailable (older gateway).
+  // See: https://github.com/openclaw/openclaw/issues/47711
+  try {
+    const result = await callGateway<{ ok: boolean; coalesced: boolean; delayMs: number }>({
+      method: "gateway.restart",
+      params: { reason: "openclaw gateway restart CLI" },
+      timeoutMs: 5_000,
+    });
+    const delayNote = result?.delayMs ? ` (deferred ${result.delayMs}ms for active work)` : "";
+    return {
+      result: "restarted" as const,
+      message: `Gateway graceful restart requested on port ${port}: ${pids[0]}${delayNote}.`,
+    };
+  } catch {
+    // RPC unavailable — fall back to direct SIGUSR1
+    signalVerifiedGatewayPidSync(pids[0], "SIGUSR1");
+    return {
+      result: "restarted" as const,
+      message: `Gateway restart signal sent to unmanaged process on port ${port}: ${pids[0]}.`,
+    };
+  }
 }
 
 export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
