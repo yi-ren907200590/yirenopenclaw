@@ -208,6 +208,11 @@ const RETRY_BACKOFF_MULTIPLIER = 2;
  */
 export function scheduleOrphanRecovery(params: {
   getActiveRuns: () => Map<string, SubagentRunRecord>;
+  onRecoveredRun?: (args: {
+    previousRunId: string;
+    nextRunId: string;
+    entry: SubagentRunRecord;
+  }) => void;
   delayMs?: number;
   maxRetries?: number;
 }): void {
