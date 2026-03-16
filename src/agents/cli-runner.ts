@@ -37,6 +37,13 @@ import {
 import { resolveOpenClawDocsPath } from "./docs-path.js";
 import { FailoverError, resolveFailoverStatus } from "./failover-error.js";
 import {
+  applyGuardToPayloads,
+  applyGuardToInput,
+  resolveOutputGuardModelConfig,
+  resolveInputGuardModelConfig,
+  type ReplyPayload,
+} from "./guard-model.js";
+import {
   classifyFailoverReason,
   isFailoverErrorMessage,
   resolveBootstrapMaxChars,
@@ -53,6 +60,7 @@ export async function runCliAgent(params: {
   sessionId: string;
   sessionKey?: string;
   agentId?: string;
+  agentDir?: string;
   sessionFile: string;
   workspaceDir: string;
   config?: OpenClawConfig;
@@ -412,6 +420,36 @@ export async function runCliAgent(params: {
     }
   };
 
+  let inputGuardPayloads: ReplyPayload[] = [];
+
+  // Input guard screening — check user message before invoking the CLI backend
+  const inputGuardConfig = resolveInputGuardModelConfig(params.config);
+  if (inputGuardConfig) {
+    const inputCheck = await applyGuardToInput(params.prompt, inputGuardConfig, {
+      cfg: params.config,
+      agentDir: params.agentDir,
+    });
+    if (inputCheck.blocked) {
+      return {
+        payloads: inputCheck.payloads,
+        meta: {
+          durationMs: Date.now() - started,
+          agentMeta: {
+            sessionId: params.sessionId,
+            provider: params.provider,
+            model: modelId,
+          },
+        },
+      };
+    }
+    // Honor non-blocking input-guard actions (warn, redact)
+    if (inputCheck.payloads.length > 0) {
+      inputGuardPayloads = inputCheck.payloads;
+    }
+  }
+
+  const outputGuardConfig = resolveOutputGuardModelConfig(params.config);
+
   // Try with the provided CLI session ID first
   try {
     try {
@@ -440,14 +478,24 @@ export async function runCliAgent(params: {
             `CLI session expired, clearing session ID and retrying: provider=${params.provider} session=${redactRunIdentifier(params.cliSessionId)}`,
           );
 
-          // Clear the expired session ID from the session entry
-          // This requires access to the session store, which we don't have here
-          // We'll need to modify the caller to handle this case
+        // For now, retry without the session ID to create a new session
+        const output = await executeCliWithSession(undefined);
+        const text = output.text?.trim();
+        let payloads: EmbeddedPiRunResult["payloads"] = text ? [{ text }] : undefined;
 
-          // For now, retry without the session ID to create a new session
-          const output = await executeCliWithSession(undefined);
-          const text = output.text?.trim();
-          const payloads = text ? [{ text }] : undefined;
+        // P1: output guard screening on retry path
+        if (outputGuardConfig && payloads?.length) {
+          payloads = await applyGuardToPayloads(payloads, outputGuardConfig, {
+            cfg: params.config,
+            agentDir: params.agentDir,
+          });
+        }
+
+        if (inputGuardPayloads.length > 0 && payloads) {
+          payloads = [...inputGuardPayloads, ...payloads];
+        } else if (inputGuardPayloads.length > 0) {
+          payloads = inputGuardPayloads;
+        }
 
           return {
             payloads,
@@ -487,6 +535,7 @@ export async function runClaudeCliAgent(params: {
   sessionId: string;
   sessionKey?: string;
   agentId?: string;
+  agentDir?: string;
   sessionFile: string;
   workspaceDir: string;
   config?: OpenClawConfig;
@@ -505,6 +554,7 @@ export async function runClaudeCliAgent(params: {
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
+    agentDir: params.agentDir,
     sessionFile: params.sessionFile,
     workspaceDir: params.workspaceDir,
     config: params.config,
